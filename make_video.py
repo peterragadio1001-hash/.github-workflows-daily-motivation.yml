@@ -174,19 +174,54 @@ Also write a Facebook caption: 1-2 sentences plus 4-6 relevant hashtags.
 
 Reply with JSON only:
 {{"title": "...", "script": "...", "caption": "..."}}"""
-    r = requests.post(
-        "https://api.anthropic.com/v1/messages",
-        headers={"x-api-key": key, "anthropic-version": "2023-06-01",
-                 "content-type": "application/json"},
-        json={"model": env("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": 1200,
-              "messages": [{"role": "user", "content": prompt}]},
-        timeout=120)
-    r.raise_for_status()
-    text = "".join(b.get("text", "") for b in r.json()["content"])
-    m = re.search(r"\{.*\}", text, re.S)
-    data = json.loads(m.group(0))
+    data = None
+    for attempt in range(3):
+        r = requests.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={"x-api-key": key, "anthropic-version": "2023-06-01",
+                     "content-type": "application/json"},
+            json={"model": env("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": 8000,
+                  "messages": [{"role": "user", "content": prompt}]},
+            timeout=180)
+        if r.status_code >= 400:
+            print("Claude API error:", r.status_code, r.text[:500])
+            r.raise_for_status()
+        body = r.json()
+        text = "".join(b.get("text", "") for b in body.get("content", [])
+                       if b.get("type") == "text")
+        data = parse_script_json(text)
+        if data:
+            break
+        print(f"Attempt {attempt + 1}: could not read the script "
+              f"(stop_reason={body.get('stop_reason')}, "
+              f"blocks={[b.get('type') for b in body.get('content', [])]}). "
+              f"Reply started with: {text[:300]!r}")
+    if not data:
+        sys.exit("Claude did not return a usable script after 3 tries.")
     data["script"] = " ".join(data["script"].split())
+    data.setdefault("title", "Daily motivation")
+    data.setdefault("caption", "Keep going. #motivation #discipline #mindset #fitness")
     return data
+
+
+def parse_script_json(text):
+    """Pull {"title","script","caption"} out of Claude's reply, tolerating code fences."""
+    if not text:
+        return None
+    cleaned = re.sub(r"```(?:json)?", "", text).strip()
+    m = re.search(r"\{.*\}", cleaned, re.S)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            if isinstance(d, dict) and d.get("script"):
+                return d
+        except json.JSONDecodeError:
+            pass
+    # Fallback: plain prose reply - use it as the script if it is long enough
+    words = cleaned.split()
+    if 90 <= len(words) <= 220 and "{" not in cleaned:
+        return {"title": "Daily motivation", "script": cleaned}
+    return None
 
 
 # --------------------------------------------------------------------------- 3. voice
