@@ -164,13 +164,23 @@ def write_script(theme):
     prompt = f"""Write a motivational voiceover for a 60-second vertical video
 showing silent hiking / workout footage. Theme: "{theme}".
 
+Language and style: TAGLISH, conyo style. This is for a Filipino Facebook audience.
+- Mix English and Filipino naturally in the same sentences, the way a conyo
+  Manila speaker talks. Example feel (do not copy): "Grabe, it's so hard na,
+  di ba? But wait lang. Make kaya mo 'to. Like, seryoso."
+- Use conyo markers naturally, not in every line: "like", "so", "super",
+  "make + verb", "na", "pa", "lang", "talaga", "di ba", "grabe", "kaya mo 'yan".
+- Still motivating and sincere, not a parody. Warm, a bit playful, confident.
+- Spell Filipino words the normal way so a text-to-speech voice reads them clearly.
+
 Rules:
-- 140 to 150 words. Spoken English, short punchy sentences, second person ("you").
+- 130 to 145 words. Short punchy sentences, talking to "you" / "ikaw".
 - Strong first line that hooks in 3 seconds. End with a line the viewer remembers.
 - No quotes from real people, no names, no hashtags, no emojis, no stage directions.
 - Original wording, not cliches strung together.
 
-Also write a Facebook caption: 1-2 sentences plus 4-6 relevant hashtags.
+Also write a Facebook caption in the same Taglish conyo style: 1-2 sentences plus
+4-6 relevant hashtags (mix English and Filipino hashtags).
 
 Reply with JSON only:
 {{"title": "...", "script": "...", "caption": "..."}}"""
@@ -219,7 +229,7 @@ def parse_script_json(text):
             pass
     # Fallback: plain prose reply - use it as the script if it is long enough
     words = cleaned.split()
-    if 90 <= len(words) <= 220 and "{" not in cleaned:
+    if 80 <= len(words) <= 220 and "{" not in cleaned:
         return {"title": "Daily motivation", "script": cleaned}
     return None
 
