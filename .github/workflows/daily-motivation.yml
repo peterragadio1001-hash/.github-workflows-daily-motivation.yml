@@ -3,7 +3,7 @@ name: Daily motivational Reel
 on:
   schedule:
     - cron: "13 10 * * *"     # every day 6:13 PM Philippine time (10:13 UTC)
-  workflow_dispatch:
+  workflow_dispatch:           # "Run workflow" button for a manual run
     inputs:
       post:
         description: "Post to Facebook? (false = render only, for checking)"
@@ -32,6 +32,7 @@ jobs:
 
       - name: Make and post video
         env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
