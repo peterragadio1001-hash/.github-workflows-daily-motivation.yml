@@ -3,7 +3,7 @@
 Daily 1-minute motivational Reel generator.
 
 Pipeline
-  1. Footage  - silent hiking / workout clips from the Pexels API (free, cleared for reuse)
+  1. Footage  - silent hiking / workout clips from the Pixabay video API (free, cleared for reuse)
   2. Script   - ~60-second motivational script written by Claude (Anthropic API)
   3. Voice    - voiceover from ElevenLabs, with word timings for captions
   4. Edit     - FFmpeg: clips cut to 9:16, voiceover, background music at -7 dB,
@@ -11,7 +11,7 @@ Pipeline
   5. Post     - published as a Reel on your Facebook Page (Graph API)
 
 Required environment variables (put them in GitHub Secrets):
-  PEXELS_API_KEY, ANTHROPIC_API_KEY, ELEVENLABS_API_KEY,
+  PIXABAY_API_KEY (or PEXELS_API_KEY), ANTHROPIC_API_KEY, ELEVENLABS_API_KEY,
   FB_PAGE_ID, FB_PAGE_ACCESS_TOKEN
 Optional:
   ELEVENLABS_VOICE_ID   (default: "Adam", a premade ElevenLabs voice)
@@ -80,52 +80,82 @@ def probe_duration(path):
 
 
 # --------------------------------------------------------------------------- 1. footage
-def fetch_clips(query, seconds_needed):
-    key = env("PEXELS_API_KEY", required=True)
-    headers = {"Authorization": key}
-    videos = []
-    for page in random.sample(range(1, 4), 3):
-        r = requests.get("https://api.pexels.com/videos/search", headers=headers,
-                         params={"query": query, "orientation": "portrait",
-                                 "per_page": 40, "page": page}, timeout=30)
-        r.raise_for_status()
-        videos += [v for v in r.json().get("videos", []) if v.get("duration", 0) >= 5]
-        if len(videos) >= 20:
-            break
-    if not videos:
-        sys.exit(f"No Pexels videos found for '{query}'")
-    random.shuffle(videos)
+def download(url, dest):
+    with requests.get(url, stream=True, timeout=180) as resp:
+        resp.raise_for_status()
+        with open(dest, "wb") as fh:
+            for chunk in resp.iter_content(1 << 20):
+                fh.write(chunk)
 
-    clips, total, credits = [], 0.0, []
-    for v in videos:
-        files = [f for f in v["video_files"]
-                 if f.get("file_type") == "video/mp4" and f.get("height")
-                 and f["height"] >= f.get("width", 0)]          # portrait files only
-        if not files:
+
+def search_pixabay(query):
+    """Return [(id, url, width, height, author)] from the Pixabay video API."""
+    key = env("PIXABAY_API_KEY", required=True)
+    r = requests.get("https://pixabay.com/api/videos/", timeout=30, params={
+        "key": key, "q": query, "video_type": "film", "safesearch": "true",
+        "per_page": 80})
+    r.raise_for_status()
+    out = []
+    for h in r.json().get("hits", []):
+        if h.get("duration", 0) < 5:
+            continue
+        v = h["videos"]
+        pick = v["large"] if v.get("large", {}).get("url") else v["medium"]
+        if pick.get("url"):
+            out.append((h["id"], pick["url"], pick["width"], pick["height"], h.get("user", "")))
+    # vertical clips first (they need no heavy crop), shuffled within each group
+    vertical = [c for c in out if c[3] > c[2]]
+    horizontal = [c for c in out if c[3] <= c[2]]
+    random.shuffle(vertical)
+    random.shuffle(horizontal)
+    return vertical + horizontal
+
+
+def search_pexels(query):
+    key = env("PEXELS_API_KEY", required=True)
+    r = requests.get("https://api.pexels.com/videos/search", headers={"Authorization": key},
+                     params={"query": query, "orientation": "portrait", "per_page": 40,
+                             "page": random.randint(1, 3)}, timeout=30)
+    r.raise_for_status()
+    out = []
+    for v in r.json().get("videos", []):
+        files = [f for f in v["video_files"] if f.get("file_type") == "video/mp4"
+                 and f.get("height") and f["height"] >= f.get("width", 0)]
+        if v.get("duration", 0) < 5 or not files:
             continue
         big = [f for f in files if f["height"] >= H]
-        pick = min(big, key=lambda f: f["height"]) if big else max(files, key=lambda f: f["height"])
-        dest = WORK / f"clip_{v['id']}.mp4"
-        print(f"Downloading Pexels video {v['id']} ({pick['width']}x{pick['height']})")
-        with requests.get(pick["link"], stream=True, timeout=120) as resp:
-            resp.raise_for_status()
-            with open(dest, "wb") as fh:
-                for chunk in resp.iter_content(1 << 20):
-                    fh.write(chunk)
+        f = min(big, key=lambda f: f["height"]) if big else max(files, key=lambda f: f["height"])
+        out.append((v["id"], f["link"], f["width"], f["height"], v["user"]["name"]))
+    random.shuffle(out)
+    return out
+
+
+def fetch_clips(query, seconds_needed):
+    if env("PIXABAY_API_KEY"):
+        source, found = "Pixabay", search_pixabay(query)
+    else:
+        source, found = "Pexels", search_pexels(query)
+    if not found:
+        sys.exit(f"No {source} videos found for '{query}'")
+
+    clips, total, credits = [], 0.0, []
+    for vid, url, w, h, author in found:
+        dest = WORK / f"clip_{vid}.mp4"
+        print(f"Downloading {source} video {vid} ({w}x{h})")
+        download(url, dest)
         use = min(probe_duration(dest), MAX_CLIP_SECONDS)
         clips.append((dest, use))
-        credits.append(v["user"]["name"])
+        if author:
+            credits.append(author)
         total += use
         if total >= seconds_needed:
             break
-    if total < seconds_needed:
-        # Not enough unique footage: loop the clips we have
-        i = 0
-        while total < seconds_needed:
-            clips.append(clips[i])
-            total += clips[i][1]
-            i += 1
-    return clips, sorted(set(credits))
+    i = 0
+    while total < seconds_needed:          # not enough footage: reuse clips
+        clips.append(clips[i])
+        total += clips[i][1]
+        i += 1
+    return clips, sorted(set(credits)), source
 
 
 # --------------------------------------------------------------------------- 2. script
@@ -338,7 +368,7 @@ def main():
     voice_len = probe_duration(voice)
     print(f"Voiceover: {voice_len:.1f}s, {len(words)} words")
 
-    clips, credits = fetch_clips(query, VOICE_DELAY + voice_len + TAIL + 1)
+    clips, credits, source = fetch_clips(query, VOICE_DELAY + voice_len + TAIL + 1)
     captions = WORK / "captions.ass"
     write_captions(words, captions, VOICE_DELAY)
 
@@ -346,7 +376,7 @@ def main():
     total = edit_video(clips, voice, captions, music, out_path)
     print(f"Rendered {out_path.name}: {total:.1f}s, {W}x{H}, music {music.name}")
 
-    description = f"{script['caption']}\n\nFootage: {', '.join(credits)} on Pexels"
+    description = f"{script['caption']}\n\nFootage: {', '.join(credits)} on {source}"
     (OUT / f"motivation_{stamp}.json").write_text(json.dumps(
         {**script, "music": music.name, "footage_credits": credits,
          "footage_query": query}, indent=2), encoding="utf-8")
