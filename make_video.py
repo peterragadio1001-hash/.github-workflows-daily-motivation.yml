@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""
+Daily 1-minute motivational Reel generator.
+
+Pipeline
+  1. Footage  - silent hiking / workout clips from the Pexels API (free, cleared for reuse)
+  2. Script   - ~60-second motivational script written by Claude (Anthropic API)
+  3. Voice    - voiceover from ElevenLabs, with word timings for captions
+  4. Edit     - FFmpeg: clips cut to 9:16, voiceover, background music at -7 dB,
+                burned-in captions, no motion blur, 1440x2560 (2K) MP4
+  5. Post     - published as a Reel on your Facebook Page (Graph API)
+
+Required environment variables (put them in GitHub Secrets):
+  PEXELS_API_KEY, ANTHROPIC_API_KEY, ELEVENLABS_API_KEY,
+  FB_PAGE_ID, FB_PAGE_ACCESS_TOKEN
+Optional:
+  ELEVENLABS_VOICE_ID   (default: "Adam", a premade ElevenLabs voice)
+  ELEVENLABS_MODEL      (default: eleven_multilingual_v2)
+  CLAUDE_MODEL          (default: claude-sonnet-5-5)
+  MUSIC_DB              (default: -7)
+  POST_TO_FACEBOOK      ("true" / "false", default true)
+  CAPTION_FONT          (default: Montserrat)
+"""
+
+import base64
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import requests
+
+ROOT = Path(__file__).resolve().parent
+OUT = ROOT / "output"
+WORK = OUT / "work"
+MUSIC_DIR = ROOT / "music"
+
+W, H, FPS = 1440, 2560, 30          # 2K vertical
+MAX_CLIP_SECONDS = 9                # each stock clip is used for up to this long
+VOICE_DELAY = 0.5                   # seconds of footage before the voice starts
+TAIL = 1.5                          # seconds after the voice ends
+
+# Footage searches paired with the theme the script should speak to
+THEMES = [
+    ("mountain hiking trail", "keep climbing when the path gets steep"),
+    ("hiker summit", "the view is earned, not given"),
+    ("trail running", "consistency beats motivation"),
+    ("early morning run", "winning the morning before the world wakes up"),
+    ("gym workout", "discipline when nobody is watching"),
+    ("boxing training", "getting back up after life hits you"),
+    ("push ups", "small daily reps build a different life"),
+    ("cycling mountain road", "the pain of the climb is temporary"),
+    ("forest walk", "slow progress is still progress"),
+    ("swimming training", "staying calm and pushing through pressure"),
+]
+
+
+def env(name, default=None, required=False):
+    val = os.environ.get(name, default)
+    if required and not val:
+        sys.exit(f"Missing required environment variable: {name}")
+    return val
+
+
+def run(cmd):
+    print("$", " ".join(str(c) for c in cmd[:6]), "...")
+    subprocess.run(cmd, check=True)
+
+
+def probe_duration(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=nw=1:nk=1", str(path)],
+        capture_output=True, text=True, check=True).stdout
+    return float(out.strip())
+
+
+# --------------------------------------------------------------------------- 1. footage
+def fetch_clips(query, seconds_needed):
+    key = env("PEXELS_API_KEY", required=True)
+    headers = {"Authorization": key}
+    videos = []
+    for page in random.sample(range(1, 4), 3):
+        r = requests.get("https://api.pexels.com/videos/search", headers=headers,
+                         params={"query": query, "orientation": "portrait",
+                                 "per_page": 40, "page": page}, timeout=30)
+        r.raise_for_status()
+        videos += [v for v in r.json().get("videos", []) if v.get("duration", 0) >= 5]
+        if len(videos) >= 20:
+            break
+    if not videos:
+        sys.exit(f"No Pexels videos found for '{query}'")
+    random.shuffle(videos)
+
+    clips, total, credits = [], 0.0, []
+    for v in videos:
+        files = [f for f in v["video_files"]
+                 if f.get("file_type") == "video/mp4" and f.get("height")
+                 and f["height"] >= f.get("width", 0)]          # portrait files only
+        if not files:
+            continue
+        big = [f for f in files if f["height"] >= H]
+        pick = min(big, key=lambda f: f["height"]) if big else max(files, key=lambda f: f["height"])
+        dest = WORK / f"clip_{v['id']}.mp4"
+        print(f"Downloading Pexels video {v['id']} ({pick['width']}x{pick['height']})")
+        with requests.get(pick["link"], stream=True, timeout=120) as resp:
+            resp.raise_for_status()
+            with open(dest, "wb") as fh:
+                for chunk in resp.iter_content(1 << 20):
+                    fh.write(chunk)
+        use = min(probe_duration(dest), MAX_CLIP_SECONDS)
+        clips.append((dest, use))
+        credits.append(v["user"]["name"])
+        total += use
+        if total >= seconds_needed:
+            break
+    if total < seconds_needed:
+        # Not enough unique footage: loop the clips we have
+        i = 0
+        while total < seconds_needed:
+            clips.append(clips[i])
+            total += clips[i][1]
+            i += 1
+    return clips, sorted(set(credits))
+
+
+# --------------------------------------------------------------------------- 2. script
+def write_script(theme):
+    key = env("ANTHROPIC_API_KEY", required=True)
+    prompt = f"""Write a motivational voiceover for a 60-second vertical video
+showing silent hiking / workout footage. Theme: "{theme}".
+
+Rules:
+- 140 to 150 words. Spoken English, short punchy sentences, second person ("you").
+- Strong first line that hooks in 3 seconds. End with a line the viewer remembers.
+- No quotes from real people, no names, no hashtags, no emojis, no stage directions.
+- Original wording, not cliches strung together.
+
+Also write a Facebook caption: 1-2 sentences plus 4-6 relevant hashtags.
+
+Reply with JSON only:
+{{"title": "...", "script": "...", "caption": "..."}}"""
+    r = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": key, "anthropic-version": "2023-06-01",
+                 "content-type": "application/json"},
+        json={"model": env("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": 1200,
+              "messages": [{"role": "user", "content": prompt}]},
+        timeout=120)
+    r.raise_for_status()
+    text = "".join(b.get("text", "") for b in r.json()["content"])
+    m = re.search(r"\{.*\}", text, re.S)
+    data = json.loads(m.group(0))
+    data["script"] = " ".join(data["script"].split())
+    return data
+
+
+# --------------------------------------------------------------------------- 3. voice
+def make_voice(script):
+    key = env("ELEVENLABS_API_KEY", required=True)
+    voice = env("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB")
+    r = requests.post(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps",
+        params={"output_format": "mp3_44100_192"},
+        headers={"xi-api-key": key, "Content-Type": "application/json"},
+        json={"text": script,
+              "model_id": env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
+              "voice_settings": {"stability": 0.45, "similarity_boost": 0.8, "style": 0.35}},
+        timeout=300)
+    r.raise_for_status()
+    data = r.json()
+    voice_path = WORK / "voice.mp3"
+    voice_path.write_bytes(base64.b64decode(data["audio_base64"]))
+    align = data.get("alignment") or data.get("normalized_alignment")
+    return voice_path, words_from_alignment(align)
+
+
+def words_from_alignment(a):
+    """Turn ElevenLabs character timings into [(word, start, end), ...]."""
+    words, cur, start, end = [], "", None, None
+    for ch, s, e in zip(a["characters"], a["character_start_times_seconds"],
+                        a["character_end_times_seconds"]):
+        if ch.isspace():
+            if cur:
+                words.append((cur, start, end))
+            cur, start = "", None
+            continue
+        if start is None:
+            start = s
+        cur += ch
+        end = e
+    if cur:
+        words.append((cur, start, end))
+    return words
+
+
+# --------------------------------------------------------------------------- captions
+def ass_time(t):
+    t = max(t, 0)
+    h, rem = divmod(t, 3600)
+    m, s = divmod(rem, 60)
+    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
+
+
+def write_captions(words, path, offset):
+    font = env("CAPTION_FONT", "Montserrat")
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {W}
+PlayResY: {H}
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,{font},118,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,-1,0,0,0,100,100,2,0,1,9,4,2,90,90,820,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    # Group into short chunks (max 3 words, break after punctuation)
+    chunks, cur = [], []
+    for w in words:
+        cur.append(w)
+        if len(cur) == 3 or re.search(r"[.,!?;:]$", w[0]):
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+
+    lines = []
+    for i, ch in enumerate(chunks):
+        start = ch[0][1] + offset
+        end = (chunks[i + 1][0][1] + offset) if i + 1 < len(chunks) else ch[-1][2] + offset + 0.4
+        text = " ".join(re.sub(r"[{}\\]", "", w[0]) for w in ch).upper()
+        # small pop-in so captions feel alive (no blur)
+        fx = r"{\fscx85\fscy85\t(0,90,\fscx100\fscy100)}"
+        lines.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Cap,,0,0,0,,{fx}{text}")
+    path.write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- 4. edit
+def edit_video(clips, voice, captions, music, out_path):
+    voice_len = probe_duration(voice)
+    total = round(VOICE_DELAY + voice_len + TAIL, 2)
+    music_db = float(env("MUSIC_DB", "-7"))
+
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    for path, use in clips:
+        cmd += ["-t", f"{use:.2f}", "-i", str(path)]
+    cmd += ["-i", str(voice)]
+    cmd += ["-stream_loop", "-1", "-i", str(music)]
+    n = len(clips)
+
+    f = []
+    for i in range(n):
+        # cover-crop to 9:16, constant frame rate; audio from clips is dropped (silent footage)
+        f.append(f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,"
+                 f"crop={W}:{H},fps={FPS},setsar=1,format=yuv420p[v{i}]")
+    f.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[vc]")
+    cap = str(captions).replace("\\", "/").replace(":", r"\:")
+    f.append(f"[vc]trim=0:{total},setpts=PTS-STARTPTS,"
+             f"fade=t=in:st=0:d=0.4,fade=t=out:st={total - 0.6}:d=0.6,"
+             f"subtitles='{cap}'[vout]")
+    ms = int(VOICE_DELAY * 1000)
+    f.append(f"[{n}:a]aresample=44100,adelay={ms}|{ms},apad[vo]")
+    f.append(f"[{n + 1}:a]aresample=44100,volume={music_db}dB,"
+             f"afade=t=in:st=0:d=1,afade=t=out:st={total - 2}:d=2[mu]")
+    f.append(f"[vo][mu]amix=inputs=2:duration=longest:normalize=0,"
+             f"alimiter=limit=0.95[aout]")
+
+    cmd += ["-filter_complex", ";".join(f), "-map", "[vout]", "-map", "[aout]",
+            "-t", f"{total}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", str(FPS),
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
+            "-movflags", "+faststart", str(out_path)]
+    run(cmd)
+    return total
+
+
+# --------------------------------------------------------------------------- 5. post
+def post_reel(video_path, description):
+    page = env("FB_PAGE_ID", required=True)
+    token = env("FB_PAGE_ACCESS_TOKEN", required=True)
+    g = "https://graph.facebook.com/v25.0"
+
+    r = requests.post(f"{g}/{page}/video_reels",
+                      data={"upload_phase": "start", "access_token": token}, timeout=60)
+    r.raise_for_status()
+    start = r.json()
+    video_id = start["video_id"]
+    upload_url = start.get("upload_url") or f"https://rupload.facebook.com/video-upload/v25.0/{video_id}"
+
+    size = video_path.stat().st_size
+    with open(video_path, "rb") as fh:
+        r = requests.post(upload_url, data=fh, timeout=900, headers={
+            "Authorization": f"OAuth {token}", "offset": "0", "file_size": str(size)})
+    r.raise_for_status()
+
+    r = requests.post(f"{g}/{page}/video_reels", timeout=60, data={
+        "access_token": token, "video_id": video_id, "upload_phase": "finish",
+        "video_state": "PUBLISHED", "description": description})
+    r.raise_for_status()
+    print("Publish response:", r.json())
+
+    for _ in range(20):                       # wait for Meta to finish processing
+        time.sleep(15)
+        s = requests.get(f"{g}/{video_id}", params={"fields": "status",
+                         "access_token": token}, timeout=30).json()
+        status = s.get("status", {})
+        print("Status:", status.get("video_status"),
+              status.get("publishing_phase", {}).get("status"))
+        if status.get("video_status") in ("ready", "error"):
+            break
+    return video_id
+
+
+# --------------------------------------------------------------------------- main
+def main():
+    WORK.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H%M")
+    query, theme = random.choice(THEMES)
+    print(f"Theme: {theme}  |  footage: {query}")
+
+    musics = [p for p in MUSIC_DIR.iterdir()
+              if p.suffix.lower() in (".mp3", ".wav", ".m4a", ".aac", ".ogg")] if MUSIC_DIR.exists() else []
+    if not musics:
+        sys.exit("Add at least one royalty-free track to the music/ folder.")
+    music = random.choice(musics)
+
+    script = write_script(theme)
+    print("Script:\n", script["script"])
+    voice, words = make_voice(script["script"])
+    voice_len = probe_duration(voice)
+    print(f"Voiceover: {voice_len:.1f}s, {len(words)} words")
+
+    clips, credits = fetch_clips(query, VOICE_DELAY + voice_len + TAIL + 1)
+    captions = WORK / "captions.ass"
+    write_captions(words, captions, VOICE_DELAY)
+
+    out_path = OUT / f"motivation_{stamp}.mp4"
+    total = edit_video(clips, voice, captions, music, out_path)
+    print(f"Rendered {out_path.name}: {total:.1f}s, {W}x{H}, music {music.name}")
+
+    description = f"{script['caption']}\n\nFootage: {', '.join(credits)} on Pexels"
+    (OUT / f"motivation_{stamp}.json").write_text(json.dumps(
+        {**script, "music": music.name, "footage_credits": credits,
+         "footage_query": query}, indent=2), encoding="utf-8")
+
+    if env("POST_TO_FACEBOOK", "true").lower() == "true":
+        vid = post_reel(out_path, description)
+        print(f"Posted to Facebook Page as video {vid}")
+    else:
+        print("POST_TO_FACEBOOK is false: video saved, not posted.")
+
+
+if __name__ == "__main__":
+    main()
