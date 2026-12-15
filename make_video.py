@@ -60,7 +60,7 @@ THEMES = [
 
 
 def env(name, default=None, required=False):
-    val = os.environ.get(name, default)
+    val = os.environ.get(name) or default      # empty values count as unset
     if required and not val:
         sys.exit(f"Missing required environment variable: {name}")
     return val
@@ -225,18 +225,43 @@ def parse_script_json(text):
 
 
 # --------------------------------------------------------------------------- 3. voice
-def make_voice(script):
-    key = env("ELEVENLABS_API_KEY", required=True)
-    voice = env("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB")
-    r = requests.post(
+def tts_request(key, voice, script):
+    return requests.post(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps",
-        params={"output_format": "mp3_44100_192"},
+        params={"output_format": "mp3_44100_128"},
         headers={"xi-api-key": key, "Content-Type": "application/json"},
         json={"text": script,
               "model_id": env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
               "voice_settings": {"stability": 0.45, "similarity_boost": 0.8, "style": 0.35}},
         timeout=300)
-    r.raise_for_status()
+
+
+def account_voices(key):
+    """Voice IDs this account can use (needs the key's Voices permission set to Read)."""
+    r = requests.get("https://api.elevenlabs.io/v1/voices",
+                     headers={"xi-api-key": key}, timeout=30)
+    if r.status_code >= 400:
+        print("Could not list your ElevenLabs voices:", r.status_code, r.text[:300])
+        return []
+    return [(v["voice_id"], v.get("name", "?")) for v in r.json().get("voices", [])]
+
+
+def make_voice(script):
+    key = env("ELEVENLABS_API_KEY", required=True)
+    voice = env("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB")
+    r = tts_request(key, voice, script)
+    if r.status_code >= 400:
+        print(f"ElevenLabs refused voice {voice}: {r.status_code} {r.text[:500]}")
+        for vid, name in account_voices(key)[:5]:
+            if vid == voice:
+                continue
+            print(f"Trying another voice from your account: {name} ({vid})")
+            r = tts_request(key, vid, script)
+            if r.status_code < 400:
+                break
+            print(f"  refused: {r.status_code} {r.text[:300]}")
+    if r.status_code >= 400:
+        sys.exit("ElevenLabs did not create the voiceover. See the message above.")
     data = r.json()
     voice_path = WORK / "voice.mp3"
     voice_path.write_bytes(base64.b64decode(data["audio_base64"]))
