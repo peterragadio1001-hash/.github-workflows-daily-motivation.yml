@@ -383,30 +383,56 @@ def edit_video(clips, voice, captions, music, out_path):
 
 
 # --------------------------------------------------------------------------- 5. post
+def fb_ok(r, step):
+    """Print Facebook's own error message so problems can be diagnosed."""
+    if r.status_code >= 400:
+        print(f"Facebook refused '{step}': {r.status_code} {r.text[:800]}")
+        return False
+    return True
+
+
 def post_reel(video_path, description):
     page = env("FB_PAGE_ID", required=True)
     token = env("FB_PAGE_ACCESS_TOKEN", required=True)
     g = "https://graph.facebook.com/v25.0"
 
+    # Show what kind of token this is (no secret is printed)
+    me = requests.get(f"{g}/me", params={"fields": "id,name", "access_token": token}, timeout=30)
+    print("Token belongs to:", me.json() if me.ok else me.text[:300])
+
     r = requests.post(f"{g}/{page}/video_reels",
                       data={"upload_phase": "start", "access_token": token}, timeout=60)
-    r.raise_for_status()
-    start = r.json()
-    video_id = start["video_id"]
-    upload_url = start.get("upload_url") or f"https://rupload.facebook.com/video-upload/v25.0/{video_id}"
+    if fb_ok(r, "start reel upload"):
+        start = r.json()
+        video_id = start["video_id"]
+        upload_url = start.get("upload_url") or f"https://rupload.facebook.com/video-upload/v25.0/{video_id}"
+        size = video_path.stat().st_size
+        with open(video_path, "rb") as fh:
+            r = requests.post(upload_url, data=fh, timeout=900, headers={
+                "Authorization": f"OAuth {token}", "offset": "0", "file_size": str(size)})
+        if fb_ok(r, "upload reel file"):
+            r = requests.post(f"{g}/{page}/video_reels", timeout=60, data={
+                "access_token": token, "video_id": video_id, "upload_phase": "finish",
+                "video_state": "PUBLISHED", "description": description})
+            if fb_ok(r, "publish reel"):
+                print("Published as a Reel:", r.json())
+                wait_for_video(g, video_id, token)
+                return video_id
 
-    size = video_path.stat().st_size
+    # Backup: post as a normal Page video (still shows vertical on mobile)
+    print("Trying backup method: regular Page video upload ...")
     with open(video_path, "rb") as fh:
-        r = requests.post(upload_url, data=fh, timeout=900, headers={
-            "Authorization": f"OAuth {token}", "offset": "0", "file_size": str(size)})
-    r.raise_for_status()
+        r = requests.post(f"https://graph-video.facebook.com/v25.0/{page}/videos", timeout=900,
+                          data={"access_token": token, "description": description},
+                          files={"source": (video_path.name, fh, "video/mp4")})
+    if fb_ok(r, "regular video upload"):
+        vid = r.json().get("id")
+        print("Published as a Page video:", r.json())
+        return vid
+    sys.exit("Facebook did not accept the video. See the messages above.")
 
-    r = requests.post(f"{g}/{page}/video_reels", timeout=60, data={
-        "access_token": token, "video_id": video_id, "upload_phase": "finish",
-        "video_state": "PUBLISHED", "description": description})
-    r.raise_for_status()
-    print("Publish response:", r.json())
 
+def wait_for_video(g, video_id, token):
     for _ in range(20):                       # wait for Meta to finish processing
         time.sleep(15)
         s = requests.get(f"{g}/{video_id}", params={"fields": "status",
@@ -416,7 +442,6 @@ def post_reel(video_path, description):
               status.get("publishing_phase", {}).get("status"))
         if status.get("video_status") in ("ready", "error"):
             break
-    return video_id
 
 
 # --------------------------------------------------------------------------- main
