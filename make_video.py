@@ -174,7 +174,11 @@ Language and style: TAGLISH, conyo style. This is for a Filipino Facebook audien
 - Spell Filipino words the normal way so a text-to-speech voice reads them clearly.
 
 Rules:
-- 130 to 145 words. Short punchy sentences, talking to "you" / "ikaw".
+- 130 to 145 words, talking to "you" / "ikaw".
+- Write it to be READ ALOUD smoothly: mostly flowing sentences of 8 to 16 words,
+  joined with commas and "and / pero / kasi / so". Avoid strings of one- or
+  two-word sentences (no "Seryoso. Promise. Kaya mo.") and no ellipses or dashes,
+  because they make the voice stop and start.
 - Strong first line that hooks in 3 seconds. End with a line the viewer remembers.
 - No quotes from real people, no names, no hashtags, no emojis, no stage directions.
 - Original wording, not cliches strung together.
@@ -242,7 +246,8 @@ def tts_request(key, voice, script):
         headers={"xi-api-key": key, "Content-Type": "application/json"},
         json={"text": script,
               "model_id": env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
-              "voice_settings": {"stability": 0.45, "similarity_boost": 0.8, "style": 0.35}},
+              "voice_settings": {"stability": 0.65, "similarity_boost": 0.8, "style": 0.0,
+                                 "use_speaker_boost": True}},
         timeout=300)
 
 
@@ -366,12 +371,16 @@ def edit_video(clips, voice, captions, music, out_path):
              f"fade=t=in:st=0:d=0.4,fade=t=out:st={total - 0.6}:d=0.6,"
              f"subtitles='{cap}'[vout]")
     ms = int(VOICE_DELAY * 1000)
-    f.append(f"[{n}:a]aresample=44100,adelay={ms}|{ms},apad[vo]")
-    f.append(f"[{n + 1}:a]aresample=44100,volume={music_db}dB,"
-             f"afade=t=in:st=0:d=1,afade=t=out:st={total - 2}:d=2[mu]")
-    f.append(f"[vo][mu]amix=inputs=2:duration=longest:normalize=0,"
-             f"alimiter=limit=0.95[aout]")
-
+    # Voice: even loudness (-16 LUFS, standard for social video), then delayed
+    f.append(f"[{n}:a]aresample=44100,loudnorm=I=-16:TP=-1.5:LRA=11,"
+             f"adelay={ms}|{ms},apad,asplit=2[vo][key]")
+    # Music: normalised to a quiet bed (-24 LUFS), then MUSIC_DB on top (default -7),
+    # and ducked further whenever the voice is talking
+    f.append(f"[{n + 1}:a]aresample=44100,loudnorm=I=-24:TP=-3:LRA=11,volume={music_db}dB,"
+             f"afade=t=in:st=0:d=1,afade=t=out:st={total - 2}:d=2[mu0]")
+    f.append("[mu0][key]sidechaincompress=threshold=0.02:ratio=6:attack=30:release=600[mu]")
+    f.append("[vo][mu]amix=inputs=2:duration=longest:normalize=0,"
+             "alimiter=limit=0.95[aout]")
     cmd += ["-filter_complex", ";".join(f), "-map", "[vout]", "-map", "[aout]",
             "-t", f"{total}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
