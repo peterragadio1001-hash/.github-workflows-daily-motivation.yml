@@ -7,7 +7,7 @@ Once a day this posts a new 1-minute motivational Reel to your Facebook Page, wi
 3. **Voice:** ElevenLabs reads the script and returns word timings for the captions
 4. **Edit (the CapCut step, done with FFmpeg):**
    - clips cropped to 9:16
-   - voiceover, plus background music at **-7 dB**
+   - voiceover, plus background music at **-12 dB**
    - captions burned in, 3 words at a time, with no motion blur
    - exported as a **1440×2560 (2K) MP4**
 5. **Post:** published as a Reel on your Facebook Page. The caption credits the Pexels videographers.
