@@ -17,7 +17,8 @@ Optional:
   ELEVENLABS_VOICE_ID   (default: "Adam", a premade ElevenLabs voice)
   ELEVENLABS_MODEL      (default: eleven_multilingual_v2)
   CLAUDE_MODEL          (default: claude-sonnet-5-5)
-  MUSIC_DB              (default: -7)
+  MUSIC_DB              (default: -7)  music level, more negative = quieter
+  VOICE_LUFS            (default: -13) narrator loudness, closer to 0 = louder (max about -9)
   POST_TO_FACEBOOK      ("true" / "false", default true)
   CAPTION_FONT          (default: Montserrat)
 """
@@ -372,7 +373,11 @@ def edit_video(clips, voice, captions, music, out_path):
              f"subtitles='{cap}'[vout]")
     ms = int(VOICE_DELAY * 1000)
     # Voice: even loudness (-16 LUFS, standard for social video), then delayed
-    f.append(f"[{n}:a]aresample=44100,loudnorm=I=-16:TP=-1.5:LRA=11,"
+    voice_lufs = float(env("VOICE_LUFS", "-13"))
+    f.append(f"[{n}:a]aresample=44100,highpass=f=80,"
+             f"acompressor=threshold=0.08:ratio=3:attack=5:release=120:makeup=2,"
+             f"equalizer=f=3000:t=q:w=1:g=2,"
+             f"loudnorm=I={voice_lufs}:TP=-1:LRA=7,"
              f"adelay={ms}|{ms},apad,asplit=2[vo][key]")
     # Music: normalised to a quiet bed (-24 LUFS), then MUSIC_DB on top (default -7),
     # and ducked further whenever the voice is talking
