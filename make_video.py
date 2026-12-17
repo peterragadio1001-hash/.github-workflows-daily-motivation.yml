@@ -21,6 +21,7 @@ Optional:
   VOICE_LUFS            (default: -13) narrator loudness, closer to 0 = louder (max about -9)
   POST_TO_FACEBOOK      ("true" / "false", default true)
   CAPTION_FONT          (default: Montserrat)
+  POST_HASHTAG          (default: #PikachusMotivation) the only hashtag on each post
 """
 
 import base64
@@ -47,16 +48,27 @@ TAIL = 1.5                          # seconds after the voice ends
 
 # Footage searches paired with the theme the script should speak to
 THEMES = [
-    ("mountain hiking trail", "keep climbing when the path gets steep"),
-    ("hiker summit", "the view is earned, not given"),
-    ("trail running", "consistency beats motivation"),
-    ("early morning run", "winning the morning before the world wakes up"),
-    ("gym workout", "discipline when nobody is watching"),
-    ("boxing training", "getting back up after life hits you"),
-    ("push ups", "small daily reps build a different life"),
-    ("cycling mountain road", "the pain of the climb is temporary"),
-    ("forest walk", "slow progress is still progress"),
-    ("swimming training", "staying calm and pushing through pressure"),
+    ("mountain hiking trail", "pagod ka na sa trabaho pero may pangarap ka pa rin"),
+    ("hiker summit", "yung mga nagduda sa'yo, makikita rin nila"),
+    ("trail running", "late bloomer ka, hindi ka late"),
+    ("early morning run", "puyat ka sa night shift pero tuloy pa rin ang laban"),
+    ("gym workout", "walang nakakakita ng effort mo, pero ikaw alam mo"),
+    ("boxing training", "binagsak ka ng buhay, tumayo ka ulit"),
+    ("push ups", "maliit na progress araw-araw, malaking pagbabago sa isang taon"),
+    ("cycling mountain road", "kinukumpara mo sarili mo sa mga nakikita mo sa Facebook"),
+    ("forest walk", "starting over sa edad na 30, hindi pa huli"),
+    ("swimming training", "pressure galing sa pamilya at sa sarili mo"),
+    ("stairs running", "sweldo na naman pero ubos agad, pero hindi ka susuko"),
+    ("sunrise hike", "yung araw na gusto mo nang sumuko, yun ang araw na pinakamalapit ka na"),
+]
+
+HOOK_STYLES = [
+    "a blunt truth that stings a little (e.g. 'Walang magre-rescue sa'yo.')",
+    "a very specific relatable scene ('3 a.m., nasa jeep ka pauwi galing shift...')",
+    "a bold contrarian claim ('Hindi motivation ang kulang sa'yo.')",
+    "talking directly to someone about to give up ('Kung balak mo nang mag-quit ngayong linggo, wait lang.')",
+    "an unexpected comparison ('Ang buhay mo ngayon parang trail na 'to.')",
+    "a pattern interrupt ('Huwag mong i-scroll. Para sa'yo 'to.')",
 ]
 
 
@@ -89,27 +101,43 @@ def download(url, dest):
                 fh.write(chunk)
 
 
+BANNED_TAGS = {
+    "food", "eat", "eating", "meal", "cooking", "cook", "kitchen", "restaurant", "cafe",
+    "coffee", "tea", "drink", "drinking", "beer", "wine", "cocktail", "alcohol", "bar",
+    "cake", "pizza", "burger", "fruit", "vegetable", "dessert", "bread", "breakfast",
+    "dinner", "lunch", "party", "celebration", "birthday", "christmas", "wedding",
+    "dog", "cat", "pet", "animal", "bird", "text", "logo", "screen", "phone", "laptop",
+    "money", "cash", "shopping", "fashion", "makeup", "car", "traffic",
+}
+
+
 def search_pixabay(query):
-    """Return [(id, url, width, height, author)] from the Pixabay video API."""
+    """Return clips that match the query and avoid off-topic subjects, best first."""
     key = env("PIXABAY_API_KEY", required=True)
     r = requests.get("https://pixabay.com/api/videos/", timeout=30, params={
-        "key": key, "q": query, "video_type": "film", "safesearch": "true",
-        "per_page": 80})
+        "key": key, "q": query, "video_type": "film", "safesearch": "true", "per_page": 80})
     r.raise_for_status()
+    words = {w for w in re.findall(r"[a-z]+", query.lower()) if len(w) > 2}
     out = []
     for h in r.json().get("hits", []):
         if h.get("duration", 0) < 5:
             continue
+        tags = {t.strip().lower() for t in h.get("tags", "").split(",")}
+        tag_words = set(re.findall(r"[a-z]+", " ".join(tags)))
+        if tag_words & BANNED_TAGS:
+            continue                                   # off-topic subject in the clip
+        score = len(words & tag_words)
+        if score == 0:
+            continue                                   # not actually about the query
         v = h["videos"]
         pick = v["large"] if v.get("large", {}).get("url") else v["medium"]
-        if pick.get("url"):
-            out.append((h["id"], pick["url"], pick["width"], pick["height"], h.get("user", "")))
-    # vertical clips first (they need no heavy crop), shuffled within each group
-    vertical = [c for c in out if c[3] > c[2]]
-    horizontal = [c for c in out if c[3] <= c[2]]
-    random.shuffle(vertical)
-    random.shuffle(horizontal)
-    return vertical + horizontal
+        if not pick.get("url") or pick.get("height", 0) < 1080:
+            continue
+        vertical = pick["height"] > pick["width"]
+        out.append((score + (2 if vertical else 0) + random.random(),
+                    (h["id"], pick["url"], pick["width"], pick["height"], h.get("user", ""))))
+    out.sort(key=lambda x: x[0], reverse=True)
+    return [c for _, c in out]
 
 
 def search_pexels(query):
@@ -131,26 +159,35 @@ def search_pexels(query):
     return out
 
 
-def fetch_clips(query, seconds_needed):
-    if env("PIXABAY_API_KEY"):
-        source, found = "Pixabay", search_pixabay(query)
-    else:
-        source, found = "Pexels", search_pexels(query)
-    if not found:
-        sys.exit(f"No {source} videos found for '{query}'")
+def fetch_clips(queries, seconds_needed, fallback_query):
+    """Download clips for each story beat in order, so visuals follow the narration."""
+    use_pixabay = bool(env("PIXABAY_API_KEY"))
+    source = "Pixabay" if use_pixabay else "Pexels"
+    search = search_pixabay if use_pixabay else search_pexels
+    per_beat = seconds_needed / max(len(queries), 1)
 
-    clips, total, credits = [], 0.0, []
-    for vid, url, w, h, author in found:
-        dest = WORK / f"clip_{vid}.mp4"
-        print(f"Downloading {source} video {vid} ({w}x{h})")
-        download(url, dest)
-        use = min(probe_duration(dest), MAX_CLIP_SECONDS)
-        clips.append((dest, use))
-        if author:
-            credits.append(author)
-        total += use
+    clips, credits, seen, total = [], [], set(), 0.0
+    for q in list(queries) + [fallback_query]:
+        found = [c for c in search(q) if c[0] not in seen]
+        print(f"Footage search '{q}': {len(found)} matching clips")
+        beat_total = 0.0
+        for vid, url, w, h, author in found:
+            if beat_total >= per_beat or total >= seconds_needed:
+                break
+            dest = WORK / f"clip_{vid}.mp4"
+            print(f"  downloading {source} video {vid} ({w}x{h})")
+            download(url, dest)
+            use = min(probe_duration(dest), MAX_CLIP_SECONDS)
+            clips.append((dest, use))
+            seen.add(vid)
+            if author:
+                credits.append(author)
+            beat_total += use
+            total += use
         if total >= seconds_needed:
             break
+    if not clips:
+        sys.exit("No matching footage found.")
     i = 0
     while total < seconds_needed:          # not enough footage: reuse clips
         clips.append(clips[i])
@@ -162,33 +199,58 @@ def fetch_clips(query, seconds_needed):
 # --------------------------------------------------------------------------- 2. script
 def write_script(theme):
     key = env("ANTHROPIC_API_KEY", required=True)
-    prompt = f"""Write a motivational voiceover for a 60-second vertical video
-showing silent hiking / workout footage. Theme: "{theme}".
+    hook_style = random.choice(HOOK_STYLES)
+    prompt = f"""You are a top Filipino short-form video scriptwriter. Your Reels stop
+people mid-scroll. Write a 60-second motivational voiceover for a vertical
+video of silent hiking / workout footage.
 
-Language and style: TAGLISH, conyo style. This is for a Filipino Facebook audience.
-- Mix English and Filipino naturally in the same sentences, the way a conyo
-  Manila speaker talks. Example feel (do not copy): "Grabe, it's so hard na,
-  di ba? But wait lang. Make kaya mo 'to. Like, seryoso."
-- Use conyo markers naturally, not in every line: "like", "so", "super",
-  "make + verb", "na", "pa", "lang", "talaga", "di ba", "grabe", "kaya mo 'yan".
-- Still motivating and sincere, not a parody. Warm, a bit playful, confident.
-- Spell Filipino words the normal way so a text-to-speech voice reads them clearly.
+Topic: "{theme}"
+Hook style for the first line: {hook_style}
 
-Rules:
-- 130 to 145 words, talking to "you" / "ikaw".
-- Write it to be READ ALOUD smoothly: mostly flowing sentences of 8 to 16 words,
-  joined with commas and "and / pero / kasi / so". Avoid strings of one- or
-  two-word sentences (no "Seryoso. Promise. Kaya mo.") and no ellipses or dashes,
-  because they make the voice stop and start.
-- Strong first line that hooks in 3 seconds. End with a line the viewer remembers.
-- No quotes from real people, no names, no hashtags, no emojis, no stage directions.
-- Original wording, not cliches strung together.
+LANGUAGE: Taglish, conyo style, natural Manila speech, for Filipinos aged 20-40
+(many are working adults, BPO agents, breadwinners, students). Mix English and
+Filipino in the same sentence. Conyo markers ("like", "so", "super", "di ba",
+"talaga", "make + verb") only where natural, not every line. Sincere, not a parody.
 
-Also write a Facebook caption in the same Taglish conyo style: 1-2 sentences plus
-4-6 relevant hashtags (mix English and Filipino hashtags).
+STRUCTURE (this is what makes it hook):
+1. HOOK, first 1-2 sentences, under 3 seconds. Before writing, think of 5 different
+   opening lines in the given hook style and use only the most scroll-stopping one.
+   It must make the viewer feel "ako 'to" or "teka, ano 'yon?" immediately.
+   Never open with a greeting, a question like "Are you tired?", or "Alam mo ba".
+2. RELATE (about 15 seconds): one very specific, real Filipino moment the viewer
+   has lived, with a concrete detail (e.g. 3 a.m. jeep pauwi galing shift, sweldo
+   na ubos na agad, tita asking "kailan ka mag-aasawa", scrolling and seeing
+   batchmates succeed). Specific beats generic.
+3. TURN (about 25 seconds): flip the meaning of that moment with one fresh idea
+   or a simple metaphor tied to the footage (climbing, running, lifting).
+   Build momentum; each sentence slightly stronger than the last.
+4. PUNCHLINE (last 10 seconds): end on one memorable, quotable line that the
+   viewer would screenshot. Nothing after it.
+
+RULES:
+- 135 to 150 words total.
+- Written to be read aloud smoothly: mostly flowing sentences of 8 to 16 words;
+  the hook and punchline may be short. No ellipses, no dashes, no emojis,
+  no hashtags, no stage directions, no quotes from real people, no names.
+- NO calls to action of any kind: never ask viewers to share, tag, comment,
+  like, follow, save or send this to anyone (Facebook treats that as
+  engagement bait).
+- Avoid tired cliches: "never give up", "believe in yourself", "you got this",
+  "rise and grind", "dream big", "hustle".
+
+Also write a Facebook caption: first line is a hook that makes people tap
+"See more", then one relatable line. NO hashtags, NO emojis, and no call to
+action (no share, tag, comment, follow).
+
+Also give "footage": 3 short English stock-video search terms (2 to 4 words each),
+in the order of the story, describing silent visuals that match what the
+narration is about at that point. Use people, nature, sport, city or sky scenes
+only: no food, drinks, animals, text, logos, screens or celebrations.
+Example for a story about failing and getting back up:
+["tired runner resting", "man climbing mountain", "sunrise mountain summit"]
 
 Reply with JSON only:
-{{"title": "...", "script": "...", "caption": "..."}}"""
+{{"title": "...", "script": "...", "caption": "...", "footage": ["...", "...", "..."]}}"""
     data = None
     for attempt in range(3):
         r = requests.post(
@@ -477,7 +539,9 @@ def main():
     voice_len = probe_duration(voice)
     print(f"Voiceover: {voice_len:.1f}s, {len(words)} words")
 
-    clips, credits, source = fetch_clips(query, VOICE_DELAY + voice_len + TAIL + 1)
+    queries = [q for q in script.get("footage", []) if isinstance(q, str) and q.strip()][:4]
+    print("Footage plan:", queries or [query])
+    clips, credits, source = fetch_clips(queries, VOICE_DELAY + voice_len + TAIL + 1, query)
     captions = WORK / "captions.ass"
     write_captions(words, captions, VOICE_DELAY)
 
@@ -485,7 +549,9 @@ def main():
     total = edit_video(clips, voice, captions, music, out_path)
     print(f"Rendered {out_path.name}: {total:.1f}s, {W}x{H}, music {music.name}")
 
-    description = f"{script['caption']}\n\nFootage: {', '.join(credits)} on {source}"
+    caption = re.sub(r"#\S+", "", script["caption"]).strip()
+    description = (f"{caption}\n\n{env('POST_HASHTAG', '#PikachusMotivation')}"
+                   f"\n\nFootage: {', '.join(credits)} on {source}")
     (OUT / f"motivation_{stamp}.json").write_text(json.dumps(
         {**script, "music": music.name, "footage_credits": credits,
          "footage_query": query}, indent=2), encoding="utf-8")
