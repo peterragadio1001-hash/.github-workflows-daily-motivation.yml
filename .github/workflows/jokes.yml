@@ -1,0 +1,72 @@
+name: Joke card post
+
+on:
+  schedule:
+    - cron: "52 23 * * *"   # 7:52 AM Philippine time -> posts around 8 AM
+    - cron: "52 6 * * *"    # 2:52 PM Philippine time -> posts around 3 PM
+    - cron: "52 12 * * *"   # 8:52 PM Philippine time -> posts around 9 PM
+  workflow_dispatch:
+    inputs:
+      post:
+        description: "Post to Facebook? (false = make the image only, for checking)"
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+
+permissions:
+  contents: write            # lets the bot save the list of jokes it already posted
+
+concurrency:
+  group: joke-card
+  cancel-in-progress: false
+
+jobs:
+  make-joke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-lato
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python packages
+        run: pip install requests pillow
+
+      - name: Make and post joke card
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          PAGE_NAME: "Pikachu's Banana"
+          POST_HASHTAGS: "#PikachusBanana"
+          POST_TO_FACEBOOK: ${{ github.event.inputs.post || 'true' }}
+          OUT_DIR: joke_output
+        run: python make_joke.py
+
+      - name: Remember the posted joke
+        if: success()
+        run: |
+          if [ -n "$(git status --porcelain history.txt)" ]; then
+            git config user.name "joke-bot"
+            git config user.email "joke-bot@users.noreply.github.com"
+            git add history.txt
+            git commit -m "Joke history update"
+            git pull --rebase --quiet
+            git push
+          fi
+
+      - name: Keep a copy of the image (14 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: joke-card
+          path: joke_output/
+          retention-days: 14
+          if-no-files-found: ignore
