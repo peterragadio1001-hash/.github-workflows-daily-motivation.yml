@@ -218,7 +218,7 @@ STRUCTURE (this is what makes it hook):
    It must make the viewer feel "ako 'to" or "teka, ano 'yon?" immediately.
    Never open with a greeting, a question like "Are you tired?", or "Alam mo ba".
 2. RELATE (about 15 seconds): one very specific, real Filipino moment the viewer
-   has lived, with a concrete detail (e.g. 3 a.m. jeep pauwi galing shift, sweldo
+   has lived, with a concrete detail (e.g. alas-tres ng madaling-araw, jeep pauwi galing shift, sweldo
    na ubos na agad, tita asking "kailan ka mag-aasawa", scrolling and seeing
    batchmates succeed). Specific beats generic.
 3. TURN (about 25 seconds): flip the meaning of that moment with one fresh idea
@@ -235,6 +235,12 @@ RULES:
 - NO calls to action of any kind: never ask viewers to share, tag, comment,
   like, follow, save or send this to anyone (Facebook treats that as
   engagement bait).
+- VOICE: an AI voice reads this, so make it easy to say naturally. Spell every
+  Tagalog word in full, standard spelling; no texting shortcuts ("nmn", "kc", "lng"),
+  no stretched letters, no ALL CAPS. Write numbers and times as words the way people
+  say them ("alas-tres ng madaling-araw", "dalawampung taon"), never digits or symbols.
+  Use commas where a speaker would breathe, and "?" or "!" so the intonation lands.
+  Keep English words common and whole; avoid slang spellings and abbreviations.
 - Avoid tired cliches: "never give up", "believe in yourself", "you got this",
   "rise and grind", "dream big", "hustle".
 
@@ -303,15 +309,33 @@ def parse_script_json(text):
 
 # --------------------------------------------------------------------------- 3. voice
 def tts_request(key, voice, script):
-    return requests.post(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps",
-        params={"output_format": "mp3_44100_128"},
-        headers={"xi-api-key": key, "Content-Type": "application/json"},
-        json={"text": script,
-              "model_id": env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
-              "voice_settings": {"stability": 0.65, "similarity_boost": 0.8, "style": 0.0,
-                                 "use_speaker_boost": True}},
-        timeout=300)
+    """Try eleven_v3 in Filipino first (more natural Taglish), then fall back to v2."""
+    first = env("ELEVENLABS_MODEL", "eleven_v3")
+    attempts = []
+    if first == "eleven_v3":
+        v3 = {"stability": 0.5, "similarity_boost": 0.8, "use_speaker_boost": True}
+        attempts += [{"model_id": "eleven_v3", "language_code": "fil", "voice_settings": v3},
+                     {"model_id": "eleven_v3", "voice_settings": v3}]
+    elif first != "eleven_multilingual_v2":
+        attempts.append({"model_id": first})
+    attempts.append({"model_id": "eleven_multilingual_v2",
+                     "voice_settings": {"stability": 0.5, "similarity_boost": 0.85, "style": 0.2,
+                                        "use_speaker_boost": True}})
+    r = None
+    for body in attempts:
+        r = requests.post(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps",
+            params={"output_format": "mp3_44100_128"},
+            headers={"xi-api-key": key, "Content-Type": "application/json"},
+            json={"text": script, **body}, timeout=300)
+        if r.status_code < 400:
+            d = r.json()
+            if d.get("audio_base64") and (d.get("alignment") or d.get("normalized_alignment")):
+                print("Voice model used:", body["model_id"], "| language:", body.get("language_code", "auto"))
+                return r
+        print("ElevenLabs refused", body["model_id"], body.get("language_code", ""), "->",
+              r.status_code, r.text[:300])
+    return r
 
 
 def account_voices(key):
