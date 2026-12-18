@@ -92,6 +92,15 @@ WHAT MAKES IT WORK
 - Specific beats generic. Simple words. Read it aloud: it should sound like something
   a friend would say, and make people think "ako 'to".
 
+CLARITY (most important; an unclear joke is not funny)
+- A stranger scrolling fast must get it in 2 seconds, with no guessing.
+- Name the concrete thing: wallet, ulam, alarm, GCash, ref, sweldo. Never vague verbs
+  or pronouns like "inalam ko", "ginawa ko", "yun", "ito" without saying what.
+- The punchline must be complete: what you did, then the surprise.
+  BAD:  "kaya inalam ko muna kung magkano ang natira, tapos wala na pala."
+        (inalam ang ano? unclear)
+  GOOD: "kaya chineck ko yong laman ng wallet ko. Pero wala na palang laman."
+
 Today's topic: {topic}
 
 RULES
@@ -109,13 +118,19 @@ RULES
 - Also write a short caption (one Taglish line, max 12 words, no hashtags, no emojis,
   no call to action) that adds to the joke without repeating it.
 
+HOW TO WORK
+1. Write 6 different candidate jokes (different situations).
+2. Score each 1-10 for: clear in 2 seconds, really happens, funny twist.
+3. Pick the best one and polish its wording for clarity.
+
 Reply with JSON only:
-{{"setup": "...", "punchline": "...", "caption": "..."}}"""
+{{"candidates": ["setup / punchline", "..."],
+  "setup": "...", "punchline": "...", "caption": "..."}}"""
     for attempt in range(5):
         r = requests.post("https://api.anthropic.com/v1/messages", timeout=120,
                           headers={"x-api-key": key, "anthropic-version": "2023-06-01",
                                    "content-type": "application/json"},
-                          json={"model": env("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": 2000,
+                          json={"model": env("CLAUDE_MODEL", "claude-sonnet-5-5"), "max_tokens": 4000,
                                 "messages": [{"role": "user", "content": prompt}]})
         if r.status_code >= 400:
             print("Claude API error:", r.status_code, r.text[:500])
