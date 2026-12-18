@@ -56,6 +56,14 @@ def parse_json(text):
         return None
 
 
+BAIT = re.compile(r"\b(i?tag|share|i?share|comment|mag-?comment|react|like|i?like|follow|i?follow|"
+                  r"pinafollow|followers?|subscribe|save|i?send|send mo|pm|dm|link sa bio)\b", re.I)
+
+
+def is_bait(*texts):
+    return any(BAIT.search(t or "") for t in texts)
+
+
 def write_joke():
     key = env("ANTHROPIC_API_KEY", required=True)
     used = past_jokes()
@@ -63,19 +71,26 @@ def write_joke():
     recent = "\n".join(f"- {u}" for u in used[-150:]) or "- (none yet)"
     prompt = f"""You write funny one-liner joke cards for a Filipino Facebook Page.
 Each card has a SETUP (top, big) and a PUNCHLINE (bottom, smaller) that twists it.
-Taglish, casual, self-aware, relatable. Style examples (do not reuse them):
+Taglish, casual, self-aware, satirical. The examples below show the FORMAT and TONE
+only. Never reuse, rephrase or remix them; write a brand-new joke every time.
 
+THE BAR TO BEAT (funny because it really happens, everyone has done it):
+SETUP: Nag-iipon ako para sa future,
+PUNCHLINE: kaso may sale ngayon, kaya future na lang ulit mag-iipon.
+
+More format examples (already posted, do not reuse):
 SETUP: Yong diet ko nakadepende sa ulam.
 PUNCHLINE: kapag masarap, cancel na muna.
-
 SETUP: Wala kang insomnia,
 PUNCHLINE: may WiFi ka lang kaya hindi ka makatulog.
 
-SETUP: Two hours ako nag-jogging,
-PUNCHLINE: tapos pagliko ko sa kanto may fast food. Yeeeesss!
-
-SETUP: Natapos ang buong araw,
-PUNCHLINE: hindi ka na naman naligo, par! Namimiss ka na ng sabon mo!
+WHAT MAKES IT WORK
+- Start from a real, specific everyday Filipino situation (sweldo, ulam, kape, alarm,
+  jeep, tita, group chat, sale, ligo, puyat, diet, ipon, Pasko, ulan).
+- The setup sounds like a good intention or a normal statement; the punchline exposes
+  the honest, lazy, broke or petty truth that everyone recognises in themselves.
+- Specific beats generic. Simple words. Read it aloud: it should sound like something
+  a friend would say, and make people think "ako 'to".
 
 Today's topic: {topic}
 
@@ -83,17 +98,20 @@ RULES
 - SETUP: 3 to 8 words. It sounds normal or even serious; it sets up the surprise.
 - PUNCHLINE: 4 to 16 words, starts in lowercase, and flips the meaning of the setup.
 - Funny because it is true. Light roasting of everyday habits is fine.
-- Must be NEW: not the same idea as any of these already-posted jokes:
+- Must be ORIGINAL: a different situation and a different twist from every joke below
+  (the Page owner's own jokes and everything already posted):
 {recent}
 - No real people, brand names, politics, religion, body shaming, sex, slurs,
   or jokes about any group of people.
-- NEVER ask people to tag, share, comment, like or follow.
+- NO engagement bait of any kind, in the joke or the caption: never ask or hint that
+  people should tag, share, comment, react, like, follow, save or send it to anyone,
+  and never joke about followers, likes, reacts, shares or the Page itself.
 - Also write a short caption (one Taglish line, max 12 words, no hashtags, no emojis,
   no call to action) that adds to the joke without repeating it.
 
 Reply with JSON only:
 {{"setup": "...", "punchline": "...", "caption": "..."}}"""
-    for attempt in range(3):
+    for attempt in range(5):
         r = requests.post("https://api.anthropic.com/v1/messages", timeout=120,
                           headers={"x-api-key": key, "anthropic-version": "2023-06-01",
                                    "content-type": "application/json"},
@@ -106,6 +124,9 @@ Reply with JSON only:
         joke = parse_json(text)
         if joke and joke.get("setup") and joke.get("punchline"):
             setup, punch = joke["setup"].strip(), joke["punchline"].strip()
+            if is_bait(setup, punch, joke.get("caption", "")):
+                print("Rejected (engagement bait):", setup, "/", punch)
+                continue
             if setup.lower() not in {u.split(" || ")[0].lower() for u in used}:
                 return {"setup": setup, "punchline": punch, "caption": str(joke.get("caption", "")).strip(),
                         "topic": topic}
@@ -201,44 +222,52 @@ def make_card(setup, punchline, out_path, page_name):
     W = SIZE * SS
     img = Image.new("RGB", (W, W), BG)
     d = ImageDraw.Draw(img)
-    m = 90 * SS
+    m = 80 * SS
+    ink = (40, 40, 40)
+    kid_path = HERE / "kid.png"
 
     # setup: big bold italic, top-left
-    sf, slines, ssize = fit(d, setup, "bold_italic", W - 2 * m, 330 * SS, 112 * SS, 64 * SS, 1.1)
-    y = 150 * SS
+    sf, slines, ssize = fit(d, setup, "bold_italic", W - 2 * m, 300 * SS, 96 * SS, 56 * SS, 1.1)
+    y = 190 * SS
     for ln in slines:
         d.text((m, y), ln, font=sf, fill=CREAM)
         y += int(ssize * 1.1)
     setup_bottom = y
 
-    # punchline: italic, lower right block
-    px = int(W * 0.40)
-    pf, plines, psize = fit(d, punchline, "italic", W - px - m, 330 * SS, 62 * SS, 40 * SS, 1.18)
-    block_h = int(len(plines) * psize * 1.18)
-    py = max(setup_bottom + 260 * SS, int(W * 0.60) - block_h // 2)
-    py = min(py, W - 150 * SS - block_h)
+    # kid photo: centre-bottom, feet run off the bottom edge like the Canva cards
+    kid_left = int(W * 0.36)
+    kid_top = max(int(W * 0.47), setup_bottom + 40 * SS)
+    kid_w = int(W * 0.24)
+    if kid_path.exists():
+        kid = Image.open(kid_path).convert("RGBA")
+        kid_h = int(kid.height * kid_w / kid.width)
+        kid = kid.resize((kid_w, kid_h), Image.LANCZOS)
+        img.paste(kid, (kid_left, kid_top), kid)
 
-    # dashed arrow from under the setup down to the left of the punchline
-    start = (int(W * 0.21), setup_bottom + 70 * SS)
-    end = (px - 34 * SS, py + int(psize * 0.62))
-    pts = bezier(start, (start[0] + 160 * SS, start[1] + 30 * SS),
-                 (start[0] - 150 * SS, end[1] - 40 * SS), end)
+    # punchline: italic, right of the kid
+    px = int(W * 0.60)
+    pf, plines, psize = fit(d, punchline, "italic", W - px - 40 * SS, 380 * SS, 58 * SS, 36 * SS, 1.15)
+    py = kid_top + 20 * SS
+    for ln in plines:
+        d.text((px, py), ln, font=pf, fill=CREAM)
+        py += int(psize * 1.15)
+
+    # dashed arrow from under the setup down to the kid's left side
+    start = (int(W * 0.21), setup_bottom + 50 * SS)
+    end = (kid_left - 22 * SS, max(int(W * 0.73), start[1] + 220 * SS))
+    pts = bezier(start, (start[0] + 150 * SS, start[1] + 20 * SS),
+                 (start[0] - 140 * SS, end[1] - 30 * SS), end)
     lw = 3 * SS
-    dashed_curve(d, pts, 13 * SS, 10 * SS, lw, (40, 40, 40))
+    dashed_curve(d, pts, 13 * SS, 10 * SS, lw, ink)
     ang = math.atan2(end[1] - pts[-12][1], end[0] - pts[-12][0])
     for side in (-1, 1):
         a = ang + side * 2.55
-        d.line([end, (end[0] + 22 * SS * math.cos(a), end[1] + 22 * SS * math.sin(a))],
-               fill=(40, 40, 40), width=lw)
-
-    for ln in plines:
-        d.text((px, py), ln, font=pf, fill=CREAM)
-        py += int(psize * 1.18)
+        d.line([end, (end[0] + 22 * SS * math.cos(a), end[1] + 22 * SS * math.sin(a))], fill=ink, width=lw)
 
     # page name, bottom right
-    nf = font("bold", 30 * SS)
+    nf = font("bold", 28 * SS)
     tw = d.textlength(page_name, font=nf)
-    d.text((W - m - tw, W - 95 * SS), page_name, font=nf, fill=CREAM)
+    d.text((W - 50 * SS - tw, W - 80 * SS), page_name, font=nf, fill=CREAM)
 
     img = img.resize((SIZE, SIZE), Image.LANCZOS)
     out_path.parent.mkdir(parents=True, exist_ok=True)
