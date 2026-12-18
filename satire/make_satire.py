@@ -91,7 +91,7 @@ def write_episode():
 the viewer about a painfully relatable everyday habit, in Taglish, sarcastic and harsh,
 like this example (style reference only, do not copy):
 
-"Alam mo ba na kahit mag-set ka ng sampung magkakasunod na alarm mula 5:00 hanggang 6:00
+"Alam mo ba na kahit mag-set ka ng sampung magkakasunod na alarm mula alas-singko hanggang alas-sais
 ng umaga, pwede ka pa ring ma-late sa trabaho? Kahit nakakabingi pa ang ringtone at naka-full
 volume na ang cellphone mo, parang walang epekto ito sa katawan mo. Alam mo ba kung bakit?
 Pinapatay mo kasi, tapos natutulog ka ulit, tanga. Malamang ma-late ka. Ano ang akala mo sa
@@ -110,6 +110,17 @@ SCRIPT RULES
 - Roast habits only. No real people, brands, politics, religion, body shaming, slurs, sex,
   self-harm or jokes about any group of people.
 - Write numbers and times the way they should be read aloud.
+
+VOICE RULES (an AI voice reads this; make it easy to say naturally)
+- Spell every Tagalog word in full, standard spelling. No texting shortcuts
+  (not "nmn", "kc", "sna", "lng", "d"), no repeated letters ("grabeee"), no ALL CAPS words.
+- In the spoken text, write numbers and times as words, the way Filipinos say them: "alas-singko ng umaga",
+  "sampung alarm", "isang oras", "five minutes". Never digits or symbols in spoken text (no "5:00", "%", "&");
+  digits are fine only in "clock", phone "screen" and "big_text".
+- Short sentences. Use commas where a person would pause, "..." for a sarcastic pause,
+  "?" and "!" so the intonation rises and drops in the right places.
+- Keep English words common and whole ("late", "traffic", "on the way"); avoid
+  half-English verb mashups that are hard to say, and avoid abbreviations and slang spellings.
 
 SHOT RULES
 - Split the script into 8 to 14 consecutive lines, in order, each 3 to 18 words; joined
@@ -243,14 +254,29 @@ def make_voice(plan):
     key = env("ELEVENLABS_API_KEY", required=True)
     voice = env("SATIRE_VOICE_ID", "IBDzqf4w5qsszzDjDOM6")
     full = " ".join(ln["text"] for ln in plan["lines"])
-    r = requests.post(f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps",
-                      params={"output_format": "mp3_44100_128"},
-                      headers={"xi-api-key": key, "Content-Type": "application/json"},
-                      json={"text": full, "model_id": env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
-                            "voice_settings": {"stability": 0.5, "similarity_boost": 0.8, "style": 0.2, "use_speaker_boost": True}},
-                      timeout=300)
-    if r.status_code >= 400:
-        print("ElevenLabs error:", r.status_code, r.text[:500]); sys.exit("ElevenLabs did not create the voiceover.")
+    # eleven_v3 reads Tagalog with far more natural intonation; fall back to v2 if v3 is refused.
+    attempts = []
+    first = env("ELEVENLABS_MODEL", "eleven_v3")
+    if first == "eleven_v3":
+        attempts.append({"model_id": "eleven_v3", "language_code": "fil",
+                         "voice_settings": {"stability": 0.5, "similarity_boost": 0.8, "use_speaker_boost": True}})
+        attempts.append({"model_id": "eleven_v3",
+                         "voice_settings": {"stability": 0.5, "similarity_boost": 0.8, "use_speaker_boost": True}})
+    elif first != "eleven_multilingual_v2":
+        attempts.append({"model_id": first})
+    attempts.append({"model_id": "eleven_multilingual_v2",
+                     "voice_settings": {"stability": 0.4, "similarity_boost": 0.85, "style": 0.35, "use_speaker_boost": True}})
+    for body in attempts:
+        r = requests.post(f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps",
+                          params={"output_format": "mp3_44100_128"},
+                          headers={"xi-api-key": key, "Content-Type": "application/json"},
+                          json={"text": full, **body}, timeout=300)
+        if r.status_code < 400 and r.json().get("audio_base64"):
+            print("Voice model used:", body["model_id"], "| language:", body.get("language_code", "auto"))
+            break
+        print("ElevenLabs refused", body["model_id"], body.get("language_code", ""), "->", r.status_code, r.text[:300])
+    else:
+        sys.exit("ElevenLabs did not create the voiceover.")
     data = r.json()
     path = WORK / "voice.mp3"; path.write_bytes(base64.b64decode(data["audio_base64"]))
     al = data.get("alignment") or data.get("normalized_alignment")
@@ -258,6 +284,7 @@ def make_voice(plan):
 
 
 def apply_timing(plan, full, al, voice_len):
+    al = al or {"characters": [], "character_start_times_seconds": [], "character_end_times_seconds": []}
     chars, starts, ends = al["characters"], al["character_start_times_seconds"], al["character_end_times_seconds"]
     aligned = "".join(chars)
     if aligned != full:                       # fall back to proportional mapping if text was normalised
