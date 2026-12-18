@@ -532,6 +532,28 @@ def post_reel(video_path, description):
     sys.exit("Facebook did not accept the video. See the messages above.")
 
 
+def label_ai_post(object_id, token, page):
+    """Turn on Meta's 'AI info' label (Graph API v27 is_ai_generated). Never fails the run."""
+    for _ in range(6):
+        try:
+            s = requests.get(f"https://graph.facebook.com/v27.0/{object_id}", timeout=30,
+                             params={"fields": "post_id", "access_token": token}).json()
+            post_id = s.get("post_id")
+            if post_id:
+                full_id = post_id if "_" in str(post_id) else f"{page}_{post_id}"
+                r = requests.post(f"https://graph.facebook.com/v27.0/{full_id}", timeout=30,
+                                  data={"is_ai_generated": "true", "access_token": token})
+                if r.status_code < 400:
+                    print("AI label set on post", full_id, r.json())
+                    return True
+                print("AI label refused:", r.status_code, r.text[:500])
+        except Exception as e:
+            print("AI label check failed:", e)
+        time.sleep(20)
+    print("WARNING: could not set the AI label automatically. Turn it on in the post's settings.")
+    return False
+
+
 def wait_for_video(g, video_id, token):
     for _ in range(20):                       # wait for Meta to finish processing
         time.sleep(15)
@@ -583,6 +605,8 @@ def main():
     if env("POST_TO_FACEBOOK", "true").lower() == "true":
         vid = post_reel(out_path, description)
         print(f"Posted to Facebook Page as video {vid}")
+        if vid:
+            label_ai_post(vid, env("FB_PAGE_ACCESS_TOKEN"), env("FB_PAGE_ID"))
     else:
         print("POST_TO_FACEBOOK is false: video saved, not posted.")
 

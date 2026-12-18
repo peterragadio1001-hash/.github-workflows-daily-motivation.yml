@@ -291,6 +291,28 @@ def make_card(setup, punchline, out_path, page_name):
 
 
 # ------------------------------------------------------------------ 3. post
+def label_ai_post(object_id, token, page):
+    """Turn on Meta's 'AI info' label (Graph API v27 is_ai_generated). Never fails the run."""
+    for _ in range(6):
+        try:
+            s = requests.get(f"https://graph.facebook.com/v27.0/{object_id}", timeout=30,
+                             params={"fields": "post_id", "access_token": token}).json()
+            post_id = s.get("post_id")
+            if post_id:
+                full_id = post_id if "_" in str(post_id) else f"{page}_{post_id}"
+                r = requests.post(f"https://graph.facebook.com/v27.0/{full_id}", timeout=30,
+                                  data={"is_ai_generated": "true", "access_token": token})
+                if r.status_code < 400:
+                    print("AI label set on post", full_id, r.json())
+                    return True
+                print("AI label refused:", r.status_code, r.text[:500])
+        except Exception as e:
+            print("AI label check failed:", e)
+        time.sleep(20)
+    print("WARNING: could not set the AI label automatically. Turn it on in the post's settings.")
+    return False
+
+
 def post_photo(path, message):
     page = env("FB_PAGE_ID", required=True)
     token = env("FB_PAGE_ACCESS_TOKEN", required=True)
@@ -301,7 +323,19 @@ def post_photo(path, message):
     if r.status_code >= 400:
         print("Facebook refused the photo post:", r.status_code, r.text[:800])
         sys.exit("Could not post the joke card.")
-    print("Posted to Facebook:", r.json())
+    res = r.json()
+    print("Posted to Facebook:", res)
+    target = res.get("post_id") or res.get("id")
+    if res.get("post_id"):
+        full_id = res["post_id"] if "_" in str(res["post_id"]) else f"{page}_{res['post_id']}"
+        r2 = requests.post(f"https://graph.facebook.com/v27.0/{full_id}", timeout=30,
+                           data={"is_ai_generated": "true", "access_token": token})
+        if r2.status_code < 400:
+            print("AI label set on post", full_id, r2.json())
+            return
+        print("AI label refused:", r2.status_code, r2.text[:500])
+    if target:
+        label_ai_post(target, token, page)
 
 
 def main():
